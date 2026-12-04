@@ -6,13 +6,30 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
       - name: Build
         run: |
-          unzip -q -o LifeTrack.zip
-          cd LifeTrack
-          chmod +x gradlew
+          base64 -d > src.tgz <<'END'
+          H4sIAAAAAAAAA+w82XLcRpJ+1leUEZoxYDfBPnh4W6I0ZJOU6OEVZMter8fLqAaqmzDRAFxVINWWNOF/mP2J/YKN3cfdP/GXbGYV
+          bqCbbB2ccJh4EBt1ZOVdmVkFHXpjNuTUuVr97JM9bXg219fVX3iqf9XvznqvvbbR68C/n7U7nbXO5mdk/dOhlD+xkJQT8hkPQ7lo
+          3G39v9PnMJP/KPZ8155w6vrMvpLi462BAt5YW5sr/25nI5V/e2O9C/JfW293PyPtj4fC/OcPLv/IjydeIMibRwQezzUNJ5zaNHB5
+          6Lk2jSLfc6j0wsCwyDXjAn4R42t70+4ZBHtnZEx9wbLZIZ/YPzE54hSg2leh9L0gBVcE0bXbdrdThvHu0T+bG3+8J7d/waT0gon4
+          +C7gNvtfb29W7H+9u7bxYP/38Wj7P6IBnbApC2TiCDiLQuHJkHss9Q34TMJw4jPTyhqm9JoFA5jHqV9o1ip0qmCfhlxmne/AyF0W
+          scBlgTM7YyL0Y/QuCxE4Cl1mg3qaZ9XG/e2Dw4uT44vTs5Nv9gbDi7O905Nz60MpQCRR3Kc8/Ik50g7olJEtYmS2YjzyAsePXWYa
+          fXBghvX7dVy5/QMhnygGXCL+A/vfAPvvdjvth/jvPp6y/D9NDHiL/+9s9HoV+a93Nx/iv3t5loj/7hjjgfN8lLwkUNF/iog6yoki
+          eB+UTqLS4QKGGgPNkeezc/cKBvXWH6lGl41p7MtBGIy9ScGJF9A6cBcAVf7dCzTQ7kbWBhKfMJmstZY1J8HpAHYW6OhU24+TbaBj
+          t41kn1B/lNEMZ1Fpn+HMZ1SwQovinjjyAm882wvoyGeIeh49p4/wJgHEYQnRW+V3iM6Y3JkhKqbhslE8MfKt7F0Rq4ShJxFyqYiZ
+          CGPusAF0AwNHnu/JGazyDb2m32o67W/3zs4PYFftbFY4tsQkjYvWjToOP11Phwqi4uemkW27eXCQb9veNPJVaKAEbhqJcr22nZCz
+          Pv6zciVf9zt2p2d3UjWdNwd0w1FU9PNfHUhn2nMmombpmCEziimVjHvU72c/YOnuMhAmU9GPfDpbEYxfew4TK36o1bnf7dg9Beqe
+          kqGy/xfc+QQxwHL7fxv3/83NzsP+fx9PXf5T8OofVwmWkv8G1v96m93ug/zv45kj/5/As380JVje/uHXxoP87+NZJH/YuT6KDiwv
+          //W1ztqD/O/juU3+WVT9AZqwvPw3exsP+f+9PHeX//vXh5aQf6e7Bu1diAAe7P9enuXkfxp69tXSbEABL6j/bIC0M/vfXO+B/Dvd
+          Xu+h/nMfTwSipRNGahWUR48gkQ25JKraIyDD/+b85PhkhBXxtAu1xA6YtF9KGb06OxyEQQDdkMfWRkBvU9te4IQu448erX755SPy
+          JTkMwytB4oiIyzASLeLQ8f/9J/zlDMQUcxpIeInikSCQS5PJbCpIwEB+lFx7wpMkFl4wIWPOGDmJWHAu4Zc8ohFxqaQtXEGEeqgg
+          WH7A0pRLaCxDSOY9h/r+jJjMntjEGDLhhOR//4ucAyoRgDUscuPJyzCWZBbGxKcj5vu4nLxkUxtgrz4KFXsImAl5o8sw4zggPhAV
+          R6ZPZZ/shvHIZy3iB5P0xeqTU+rxp4AsQGuRAZXPnpdKSTLmAZF8VqkmXVMfCN8iBuVhHLj9zXbrMSwC/wCytZE/48gfAPs+S
