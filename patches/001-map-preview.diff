@@ -1,0 +1,100 @@
+
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -11,8 +11,8 @@
+         applicationId = "com.lifetrack.app"
+         minSdk = 26
+         targetSdk = 34
+-        versionCode = 5
+-        versionName = "1.4"
++        versionCode = 6
++        versionName = "1.5"
+     }
+ 
+     signingConfigs {
+
+--- a/app/src/main/java/com/lifetrack/app/MainActivity.kt
++++ b/app/src/main/java/com/lifetrack/app/MainActivity.kt
+@@ -540,10 +540,20 @@
+             existing?.cat ?: s.autoCat ?: Cat.FRIENDS,
+             null
+         )
++        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
++        val (mapView, mapPart) = placePreview(s)
++        box.addView(mapPart)
++        box.addView(label(
++            if (existing != null) "Changes apply to every visit here."
++            else "LifeTrack will remember it and label future visits automatically.",
++            13f, MUTED
++        ).apply { setPadding(dp(24), dp(10), dp(24), 0) })
++        box.addView(form.view)
++        val scroll = ScrollView(this).apply { addView(box) }
+         val b = AlertDialog.Builder(this)
+             .setTitle(if (existing != null) "Edit ${existing.name}" else "What is this place?")
+-            .setMessage(if (existing != null) "Changes apply to every visit here." else "LifeTrack will remember it and label future visits automatically.")
+-            .setView(form.view)
++            .setView(scroll)
++            .setOnDismissListener { mapView.onDetach() }
+             .setPositiveButton("Save") { _, _ ->
+                 if (existing != null) {
+                     existing.name = form.enteredName
+@@ -566,6 +576,59 @@
+         b.show()
+     }
+ 
++    /** A small map with a pin, the street address and an "Open in Google Maps" button for a visit. */
++    private fun placePreview(s: Segment): Pair<org.osmdroid.views.MapView, LinearLayout> {
++        org.osmdroid.config.Configuration.getInstance().load(this, getSharedPreferences("osm", MODE_PRIVATE))
++        org.osmdroid.config.Configuration.getInstance().userAgentValue = packageName
++        val part = LinearLayout(this).apply {
++            orientation = LinearLayout.VERTICAL
++            setPadding(dp(24), dp(4), dp(24), 0)
++        }
++        val point = org.osmdroid.util.GeoPoint(s.lat, s.lng)
++        val map = org.osmdroid.views.MapView(this).apply {
++            setTileSource(org.osmdroid.tileprovider.tilesource.TileSourceFactory.MAPNIK)
++            setMultiTouchControls(true)
++            controller.setZoom(17.0)
++            controller.setCenter(point)
++            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(200))
++        }
++        val pin = org.osmdroid.views.overlay.Marker(map)
++        pin.position = point
++        pin.setAnchor(org.osmdroid.views.overlay.Marker.ANCHOR_CENTER, org.osmdroid.views.overlay.Marker.ANCHOR_BOTTOM)
++        map.overlays.add(pin)
++        map.onResume()
++        part.addView(map)
++
++        val address = label("Finding address…", 14f, SUB).apply { setPadding(0, dp(8), 0, 0) }
++        part.addView(address)
++        part.addView(label("${t(s.start)} – ${t(s.end)} · ${fmtDur(s.end - s.start)}", 12f, MUTED))
++        Thread {
++            val text = try {
++                @Suppress("DEPRECATION")
++                val list = android.location.Geocoder(this, Locale.UK).getFromLocation(s.lat, s.lng, 1)
++                val a = list?.firstOrNull()
++                if (a == null) null
++                else (0..a.maxAddressLineIndex).joinToString(", ") { a.getAddressLine(it) }
++            } catch (e: Exception) {
++                null
++            }
++            runOnUiThread { address.text = text ?: "Address not available" }
++        }.start()
++
++        part.addView(Button(this).apply {
++            text = "Open in Google Maps"
++            setOnClickListener {
++                val uri = Uri.parse("geo:${s.lat},${s.lng}?q=${s.lat},${s.lng}")
++                try {
++                    startActivity(Intent(Intent.ACTION_VIEW, uri))
++                } catch (e: Exception) {
++                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/maps/search/?api=1&query=${s.lat},${s.lng}")))
++                }
++            }
++        })
++        return Pair(map, part)
++    }
++
+     private fun modeDialog(s: Segment) {
+         val cats = Cat.moveCats
+         val items = cats.map { it.label }.toMutableList()
