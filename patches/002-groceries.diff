@@ -1,0 +1,45 @@
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -11,8 +11,8 @@
+         applicationId = "com.lifetrack.app"
+         minSdk = 26
+         targetSdk = 34
+-        versionCode = 6
+-        versionName = "1.5"
++        versionCode = 7
++        versionName = "1.6"
+     }
+ 
+     signingConfigs {
+--- a/app/src/main/java/com/lifetrack/app/Model.kt
++++ b/app/src/main/java/com/lifetrack/app/Model.kt
+@@ -7,6 +7,7 @@
+     WORK("Work", 0xFFF59E0B.toInt(), true),
+     FRIENDS("Friends & family", 0xFFA855F7.toInt(), true),
+     SHOPPING("Shopping", 0xFFEC4899.toInt(), true),
++    GROCERIES("Groceries", 0xFF10B981.toInt(), true),
+     EATING("Eating & drinking", 0xFFEF4444.toInt(), true),
+     GYM("Gym & sport", 0xFF22C55E.toInt(), true),
+     OTHER("Other places", 0xFF64748B.toInt(), true),
+--- a/app/src/main/java/com/lifetrack/app/Poi.kt
++++ b/app/src/main/java/com/lifetrack/app/Poi.kt
+@@ -11,6 +11,11 @@
+  */
+ object Poi {
+ 
++    private val GROCERY_SHOPS = setOf(
++        "supermarket", "convenience", "greengrocer", "butcher", "bakery", "deli",
++        "frozen_food", "farm", "grocery", "food", "health_food", "seafood", "dairy"
++    )
++
+     fun lookup(lat: Double, lng: Double): Pair<String, Cat>? {
+         return try {
+             val a = "around:70,$lat,$lng"
+@@ -40,6 +45,7 @@
+                 val elng = if (el.has("lon")) el.getDouble("lon") else center?.optDouble("lon") ?: continue
+                 val tags = el.optJSONObject("tags") ?: continue
+                 val cat = when {
++                    tags.optString("shop") in GROCERY_SHOPS -> Cat.GROCERIES
+                     tags.has("shop") -> Cat.SHOPPING
+                     tags.has("leisure") -> Cat.GYM
+                     else -> Cat.EATING
