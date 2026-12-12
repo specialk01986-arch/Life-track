@@ -1,0 +1,238 @@
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -11,8 +11,8 @@
+         applicationId = "com.lifetrack.app"
+         minSdk = 26
+         targetSdk = 34
+-        versionCode = 8
+-        versionName = "1.7"
++        versionCode = 9
++        versionName = "1.8"
+     }
+ 
+     signingConfigs {
+--- a/app/src/main/java/com/lifetrack/app/Db.kt
++++ b/app/src/main/java/com/lifetrack/app/Db.kt
+@@ -213,6 +213,26 @@
+         return rows
+     }
+ 
++    /** Earlier evening or weekend visits within 100 m of here in the last 60 days (not counting [exceptId]). */
++    fun socialVisits(lat: Double, lng: Double, exceptId: Long): Int {
++        val since = System.currentTimeMillis() - 60L * 86_400_000L
++        val zone = java.time.ZoneId.systemDefault()
++        var n = 0
++        readableDatabase.rawQuery(
++            "SELECT * FROM segments WHERE kind='STAY' AND start >= ? AND lat BETWEEN ? AND ? AND lng BETWEEN ? AND ?",
++            arrayOf(since.toString(), (lat - 0.0012).toString(), (lat + 0.0012).toString(), (lng - 0.002).toString(), (lng + 0.002).toString())
++        ).use { c ->
++            while (c.moveToNext()) {
++                val s = readSeg(c)
++                if (s.id == exceptId || distM(lat, lng, s.lat, s.lng) > 100) continue
++                val z = java.time.Instant.ofEpochMilli(s.start).atZone(zone)
++                val weekend = z.dayOfWeek == java.time.DayOfWeek.SATURDAY || z.dayOfWeek == java.time.DayOfWeek.SUNDAY
++                if (weekend || z.hour >= 17) n++
++            }
++        }
++        return n
++    }
++
+     // ---------- business trips ----------
+ 
+     fun setBusiness(id: Long, on: Boolean) {
+@@ -403,7 +423,7 @@
+         var bestD = Double.MAX_VALUE
+         for (p in list) {
+             val d = distM(lat, lng, p.lat, p.lng)
+-            if (d <= p.radius && d < bestD) {
++            if (d <= p.radius + 30 && d < bestD) {
+                 best = p
+                 bestD = d
+             }
+--- a/app/src/main/java/com/lifetrack/app/MainActivity.kt
++++ b/app/src/main/java/com/lifetrack/app/MainActivity.kt
+@@ -553,6 +553,39 @@
+         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+         val (mapView, mapPart) = placePreview(s)
+         box.addView(mapPart)
++        val suggest = LinearLayout(this).apply {
++            orientation = LinearLayout.VERTICAL
++            setPadding(dp(24), dp(6), dp(24), 0)
++        }
++        box.addView(suggest)
++        if (existing == null) {
++            suggest.addView(label("Looking for nearby places…", 13f, MUTED))
++            Thread {
++                val hits = Poi.lookupAll(s.lat, s.lng).take(4)
++                val social = db.socialVisits(s.lat, s.lng, s.id)
++                runOnUiThread {
++                    suggest.removeAllViews()
++                    val options = ArrayList<Pair<String, Cat>>()
++                    if (social >= 2) options.add(Pair("", Cat.FRIENDS))
++                    for (h in hits) options.add(Pair(h.name, h.cat))
++                    if (options.isEmpty()) {
++                        suggest.addView(label("No suggestions nearby. Type a name below.", 13f, MUTED))
++                    } else {
++                        suggest.addView(label("Suggestions · tap one", 13f, MUTED))
++                    }
++                    for ((name, cat) in options) {
++                        suggest.addView(Button(this).apply {
++                            text = if (name.isEmpty()) "Friends & family (been here ${social + 1} times)" else "$name · ${cat.label}"
++                            isAllCaps = false
++                            setOnClickListener {
++                                form.nameBox.setText(name)
++                                form.catPicker.setSelection(maxOf(0, Cat.placeCats.indexOf(cat)))
++                            }
++                        })
++                    }
++                }
++            }.start()
++        }
+         box.addView(label(
+             if (existing != null) "Changes apply to every visit here."
+             else "LifeTrack will remember it and label future visits automatically.",
+--- a/app/src/main/java/com/lifetrack/app/Model.kt
++++ b/app/src/main/java/com/lifetrack/app/Model.kt
+@@ -10,6 +10,10 @@
+     GROCERIES("Groceries", 0xFF10B981.toInt(), true),
+     EATING("Eating & drinking", 0xFFEF4444.toInt(), true),
+     GYM("Gym & sport", 0xFF22C55E.toInt(), true),
++    HEALTH("Health", 0xFF06B6D4.toInt(), true),
++    FUEL("Petrol & car", 0xFF78716C.toInt(), true),
++    OUTDOORS("Parks & outdoors", 0xFF65A30D.toInt(), true),
++    ENTERTAINMENT("Entertainment", 0xFFF97316.toInt(), true),
+     OTHER("Other places", 0xFF64748B.toInt(), true),
+     UNKNOWN("Unlabelled places", 0xFFA3A3A3.toInt(), false),
+     WALKING("Walking", 0xFF84CC16.toInt(), false),
+--- a/app/src/main/java/com/lifetrack/app/Poi.kt
++++ b/app/src/main/java/com/lifetrack/app/Poi.kt
+@@ -16,14 +16,52 @@
+         "frozen_food", "farm", "grocery", "food", "health_food", "seafood", "dairy"
+     )
+ 
+-    fun lookup(lat: Double, lng: Double): Pair<String, Cat>? {
++    data class Hit(val name: String, val cat: Cat, val dist: Double)
++
++    private val CAR_SHOPS = setOf("car", "car_repair", "tyres", "car_parts", "motorcycle")
++    private val EAT = setOf("restaurant", "cafe", "fast_food", "pub", "bar", "food_court", "ice_cream")
++    private val HEALTH_AMENITY = setOf("doctors", "dentist", "pharmacy", "hospital", "clinic")
++    private val FUN_AMENITY = setOf("cinema", "theatre", "nightclub", "arts_centre")
++    private val SPORT = setOf("fitness_centre", "sports_centre", "swimming_pool", "golf_course", "stadium", "pitch")
++    private val OUTSIDE = setOf("park", "nature_reserve", "garden", "playground")
++
++    private fun classify(tags: JSONObject): Cat {
++        val shop = tags.optString("shop", "")
++        val amenity = tags.optString("amenity", "")
++        val leisure = tags.optString("leisure", "")
++        val tourism = tags.optString("tourism", "")
++        return when {
++            shop in GROCERY_SHOPS -> Cat.GROCERIES
++            shop.isNotEmpty() && Brands.isGrocery(tags.optString("name", "") + " " + tags.optString("brand", "")) -> Cat.GROCERIES
++            shop in CAR_SHOPS -> Cat.FUEL
++            shop.isNotEmpty() -> Cat.SHOPPING
++            amenity in EAT -> Cat.EATING
++            amenity == "fuel" || amenity == "charging_station" || amenity == "car_wash" -> Cat.FUEL
++            amenity in HEALTH_AMENITY -> Cat.HEALTH
++            amenity in FUN_AMENITY -> Cat.ENTERTAINMENT
++            leisure in SPORT -> Cat.GYM
++            leisure in OUTSIDE -> Cat.OUTDOORS
++            leisure == "bowling_alley" -> Cat.ENTERTAINMENT
++            tourism == "viewpoint" -> Cat.OUTDOORS
++            tourism in setOf("museum", "zoo", "theme_park", "attraction") -> Cat.ENTERTAINMENT
++            else -> Cat.OTHER
++        }
++    }
++
++    /** Best single guess, or null. */
++    fun lookup(lat: Double, lng: Double): Pair<String, Cat>? =
++        lookupAll(lat, lng).firstOrNull()?.let { Pair(it.name, it.cat) }
++
++    /** Up to 5 nearby places, nearest (and named) first. */
++    fun lookupAll(lat: Double, lng: Double): List<Hit> {
+         return try {
+             val a = "around:70,$lat,$lng"
+             val q = "[out:json][timeout:15];(" +
+                 "nwr($a)[shop];" +
+-                "nwr($a)[amenity~\"^(restaurant|cafe|fast_food|pub|bar|food_court|ice_cream)$\"];" +
+-                "nwr($a)[leisure~\"^(fitness_centre|sports_centre|swimming_pool|golf_course|stadium)$\"];" +
+-                ");out center 30;"
++                "nwr($a)[amenity~\"^(restaurant|cafe|fast_food|pub|bar|food_court|ice_cream|fuel|charging_station|car_wash|doctors|dentist|pharmacy|hospital|clinic|cinema|theatre|nightclub|arts_centre|place_of_worship|library|school|college|university)$\"];" +
++                "nwr($a)[leisure~\"^(fitness_centre|sports_centre|swimming_pool|golf_course|stadium|pitch|park|nature_reserve|garden|playground|bowling_alley)$\"];" +
++                "nwr($a)[tourism~\"^(museum|zoo|theme_park|attraction|viewpoint|hotel)$\"];" +
++                ");out center 40;"
+             val conn = URL("https://overpass-api.de/api/interpreter").openConnection() as HttpURLConnection
+             conn.requestMethod = "POST"
+             conn.doOutput = true
+@@ -32,38 +70,25 @@
+             conn.setRequestProperty("User-Agent", "LifeTrack/1.0 (personal Android app)")
+             conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+             conn.outputStream.use { it.write(("data=" + URLEncoder.encode(q, "UTF-8")).toByteArray()) }
+-            if (conn.responseCode != 200) return null
++            if (conn.responseCode != 200) return emptyList()
+             val txt = conn.inputStream.bufferedReader().use { it.readText() }
+-            val els = JSONObject(txt).optJSONArray("elements") ?: return null
++            val els = JSONObject(txt).optJSONArray("elements") ?: return emptyList()
+ 
+-            var best: Pair<String, Cat>? = null
+-            var bestD = Double.MAX_VALUE
++            val hits = ArrayList<Hit>()
+             for (i in 0 until els.length()) {
+                 val el = els.getJSONObject(i)
+                 val center = el.optJSONObject("center")
+                 val elat = if (el.has("lat")) el.getDouble("lat") else center?.optDouble("lat") ?: continue
+                 val elng = if (el.has("lon")) el.getDouble("lon") else center?.optDouble("lon") ?: continue
+                 val tags = el.optJSONObject("tags") ?: continue
+-                val cat = when {
+-                    tags.optString("shop") in GROCERY_SHOPS -> Cat.GROCERIES
+-                    tags.has("shop") && Brands.isGrocery(tags.optString("name", "") + " " + tags.optString("brand", "")) -> Cat.GROCERIES
+-                    tags.has("shop") -> Cat.SHOPPING
+-                    tags.has("leisure") -> Cat.GYM
+-                    else -> Cat.EATING
+-                }
+                 var d = distM(lat, lng, elat, elng)
+-                // Prefer named places slightly
+                 val rawName = tags.optString("name", "")
+-                if (rawName.isBlank()) d += 25
+-                if (d < bestD) {
+-                    bestD = d
+-                    val name = rawName.ifBlank { pretty(tags) }
+-                    best = Pair(name, cat)
+-                }
++                if (rawName.isBlank()) d += 25 // prefer named places slightly
++                hits.add(Hit(rawName.ifBlank { pretty(tags) }, classify(tags), d))
+             }
+-            best
++            hits.sortedBy { it.dist }.distinctBy { it.name.lowercase() }.take(5)
+         } catch (e: Exception) {
+-            null
++            emptyList()
+         }
+     }
+ 
+@@ -71,7 +96,8 @@
+         val v = when {
+             tags.has("shop") -> tags.optString("shop")
+             tags.has("amenity") -> tags.optString("amenity")
+-            else -> tags.optString("leisure")
++            tags.has("leisure") -> tags.optString("leisure")
++            else -> tags.optString("tourism")
+         }
+         return v.replace('_', ' ').replaceFirstChar { it.uppercase() }
+     }
+--- a/app/src/main/java/com/lifetrack/app/Tracker.kt
++++ b/app/src/main/java/com/lifetrack/app/Tracker.kt
+@@ -189,7 +189,13 @@
+             val lat = s.lat
+             val lng = s.lng
+             Thread {
+-                Poi.lookup(lat, lng)?.let { (name, cat) -> db.setSegmentAuto(id, name, cat) }
++                val hits = Poi.lookupAll(lat, lng)
++                val best = hits.firstOrNull { it.dist <= (if (it.cat == Cat.OUTDOORS) 150.0 else 45.0) }
++                if (best != null) {
++                    db.setSegmentAuto(id, best.name, best.cat)
++                } else if (db.socialVisits(lat, lng, id) >= 2) {
++                    db.setSegmentAuto(id, "Friends or family?", Cat.FRIENDS)
++                }
+             }.start()
+         }
+ 
