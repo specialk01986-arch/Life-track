@@ -1,0 +1,126 @@
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -11,8 +11,8 @@
+         applicationId = "com.lifetrack.app"
+         minSdk = 26
+         targetSdk = 34
+-        versionCode = 9
+-        versionName = "1.8"
++        versionCode = 10
++        versionName = "1.9"
+     }
+ 
+     signingConfigs {
+--- a/app/src/main/java/com/lifetrack/app/WeeklySummary.kt
++++ b/app/src/main/java/com/lifetrack/app/WeeklySummary.kt
+@@ -7,54 +7,96 @@
+ import android.content.Intent
+ import androidx.core.app.NotificationCompat
+ import java.time.DayOfWeek
++import java.time.LocalDate
+ import java.time.LocalDateTime
++import java.time.format.TextStyle
++import java.util.Locale
+ 
+-/** Posts a short summary of the week on Sunday evening. */
++/** Weekly (Sunday 7pm), monthly (1st, 9am) and yearly (1 Jan, 10am) round-up notifications. */
+ object WeeklySummary {
+ 
+     private const val CHANNEL = "weekly"
+ 
+     fun maybeNotify(ctx: Context) {
+         val now = LocalDateTime.now()
+-        if (now.dayOfWeek != DayOfWeek.SUNDAY || now.hour < 19) return
+-        val monday = now.toLocalDate().with(DayOfWeek.MONDAY)
+         val prefs = ctx.getSharedPreferences("settings", Context.MODE_PRIVATE)
+-        if (prefs.getLong("weeklyShown", -1L) == monday.toEpochDay()) return
+-        prefs.edit().putLong("weeklyShown", monday.toEpochDay()).apply()
+ 
+-        val from = Stats.msOf(monday)
+-        val to = Stats.msOf(monday.plusWeeks(1))
++        if (now.dayOfWeek == DayOfWeek.SUNDAY && now.hour >= 19) {
++            val monday = now.toLocalDate().with(DayOfWeek.MONDAY)
++            if (prefs.getLong("weeklyShown", -1L) != monday.toEpochDay()) {
++                prefs.edit().putLong("weeklyShown", monday.toEpochDay()).apply()
++                post(ctx, "Your week", monday, monday.plusWeeks(1), 2)
++            }
++        }
++
++        if (now.dayOfMonth == 1 && now.hour >= 9) {
++            val first = now.toLocalDate().minusMonths(1).withDayOfMonth(1)
++            if (prefs.getLong("monthlyShown", -1L) != first.toEpochDay()) {
++                prefs.edit().putLong("monthlyShown", first.toEpochDay()).apply()
++                val name = first.month.getDisplayName(TextStyle.FULL, Locale.UK)
++                post(ctx, "Your $name round-up", first, first.plusMonths(1), 3)
++            }
++        }
++
++        if (now.dayOfYear == 1 && now.hour >= 10) {
++            val first = LocalDate.of(now.year - 1, 1, 1)
++            if (prefs.getLong("yearlyShown", -1L) != first.toEpochDay()) {
++                prefs.edit().putLong("yearlyShown", first.toEpochDay()).apply()
++                post(ctx, "Your ${first.year} in review", first, first.plusYears(1), 4)
++            }
++        }
++    }
++
++    private fun post(ctx: Context, title: String, start: LocalDate, end: LocalDate, id: Int) {
++        val from = Stats.msOf(start)
++        val to = Stats.msOf(end)
+         val sum = Stats.forRange(ctx, from, to)
+-        val days = maxOf(1.0, (System.currentTimeMillis() - from) / 86_400_000.0)
++        val days = maxOf(1.0, (minOf(to, System.currentTimeMillis()) - from) / 86_400_000.0)
++        val long = days > 8
+ 
+         val lines = ArrayList<String>()
+-        sum.totals[Cat.WORK]?.let { lines.add("Work: ${fmtDur(it)}") }
++        sum.totals[Cat.WORK]?.let {
++            lines.add(if (long) "Work: ${fmtDur(it)} (${fmtDur((it / (days / 7.0)).toLong())} a week)" else "Work: ${fmtDur(it)}")
++        }
+         sum.totals[Cat.HOME]?.let { lines.add("Home: ${fmtDur(it)}") }
+         sum.totals[Cat.SLEEP]?.let { lines.add("Sleep: ${fmtDur((it / days).toLong())} a night") }
+         sum.dist[Cat.DRIVING]?.let { lines.add("Driving: ${fmtMiles(it)} (${sum.trips[Cat.DRIVING] ?: 0} trips)") }
+         sum.dist[Cat.WALKING]?.let { lines.add("Walking: ${fmtMiles(it)}") }
+-        val steps = Db.get(ctx).steps(monday.toEpochDay(), monday.plusWeeks(1).toEpochDay())
++        val db = Db.get(ctx)
++        val steps = db.steps(start.toEpochDay(), end.toEpochDay())
+         if (steps.isNotEmpty()) lines.add("Steps: %,d a day".format(steps.values.sum() / maxOf(1, steps.size)))
++
++        // Most-visited place that isn't home or work
++        val places = db.places().associateBy { it.id }
++        val byPlace = HashMap<String, Long>()
++        for (s in db.segments(from, to)) {
++            if (!s.isStay) continue
++            val c = s.category(places)
++            if (c == Cat.HOME || c == Cat.WORK || c == Cat.UNKNOWN) continue
++            val name = s.title(places)
++            byPlace[name] = (byPlace[name] ?: 0L) + (minOf(s.end, to) - maxOf(s.start, from))
++        }
++        byPlace.maxByOrNull { it.value }?.let { lines.add("Top place: ${it.key} (${fmtDur(it.value)})") }
+         if (lines.isEmpty()) return
+ 
+         val nm = ctx.getSystemService(NotificationManager::class.java)
+         nm.createNotificationChannel(
+-            NotificationChannel(CHANNEL, "Weekly summary", NotificationManager.IMPORTANCE_DEFAULT)
++            NotificationChannel(CHANNEL, "Round-ups", NotificationManager.IMPORTANCE_DEFAULT)
+         )
+         val pi = PendingIntent.getActivity(
+-            ctx, 2, Intent(ctx, MainActivity::class.java),
++            ctx, id, Intent(ctx, MainActivity::class.java),
+             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+         )
+         val n = NotificationCompat.Builder(ctx, CHANNEL)
+             .setSmallIcon(R.drawable.ic_stat)
+-            .setContentTitle("Your week")
++            .setContentTitle(title)
+             .setContentText(lines.take(2).joinToString(" · "))
+             .setStyle(NotificationCompat.BigTextStyle().bigText(lines.joinToString("\n")))
+             .setContentIntent(pi)
+             .setAutoCancel(true)
+             .build()
+         try {
+-            nm.notify(2, n)
++            nm.notify(id, n)
+         } catch (e: SecurityException) {
+         }
+     }
