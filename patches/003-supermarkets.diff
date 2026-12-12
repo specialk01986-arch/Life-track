@@ -1,0 +1,77 @@
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -11,8 +11,8 @@
+         applicationId = "com.lifetrack.app"
+         minSdk = 26
+         targetSdk = 34
+-        versionCode = 7
+-        versionName = "1.6"
++        versionCode = 8
++        versionName = "1.7"
+     }
+ 
+     signingConfigs {
+--- a/app/src/main/java/com/lifetrack/app/MainActivity.kt
++++ b/app/src/main/java/com/lifetrack/app/MainActivity.kt
+@@ -81,6 +81,16 @@
+     override fun onCreate(savedInstanceState: Bundle?) {
+         super.onCreate(savedInstanceState)
+         db = Db.get(this)
++        val fixes = getSharedPreferences("settings", MODE_PRIVATE)
++        if (!fixes.getBoolean("groceryFix1", false)) {
++            for (p in db.places()) {
++                if (p.cat == Cat.SHOPPING && Brands.isGrocery(p.name)) {
++                    p.cat = Cat.GROCERIES
++                    db.updatePlace(p)
++                }
++            }
++            fixes.edit().putBoolean("groceryFix1", true).apply()
++        }
+         content = LinearLayout(this).apply {
+             orientation = LinearLayout.VERTICAL
+             setPadding(dp(16), dp(8), dp(16), dp(24))
+--- a/app/src/main/java/com/lifetrack/app/Model.kt
++++ b/app/src/main/java/com/lifetrack/app/Model.kt
+@@ -55,7 +55,9 @@
+ 
+     fun category(places: Map<Long, Place>): Cat =
+         if (!isStay) moveCat ?: Cat.WALKING
+-        else placeId?.let { places[it]?.cat } ?: autoCat ?: Cat.UNKNOWN
++        else placeId?.let { places[it]?.cat }
++            ?: (if (autoCat == Cat.SHOPPING && Brands.isGrocery(autoName)) Cat.GROCERIES else autoCat)
++            ?: Cat.UNKNOWN
+ 
+     fun title(places: Map<Long, Place>): String =
+         if (!isStay) {
+@@ -69,6 +71,21 @@
+     }
+ }
+ 
++/** Well-known UK supermarket and food-shop names, so they count as Groceries rather than Shopping. */
++object Brands {
++    private val GROCERY = listOf(
++        "tesco", "asda", "sainsbury", "morrisons", "aldi", "lidl", "co-op", "coop", "co-operative",
++        "iceland", "waitrose", "m&s food", "marks & spencer food", "spar", "nisa", "farmfoods",
++        "budgens", "costcutter", "one stop", "londis", "heron foods", "booths", "jack's", "ocado"
++    )
++
++    fun isGrocery(name: String?): Boolean {
++        if (name.isNullOrBlank()) return false
++        val n = name.lowercase()
++        return GROCERY.any { n.contains(it) }
++    }
++}
++
+ fun distM(lat1: Double, lng1: Double, lat2: Double, lng2: Double): Double {
+     val r = FloatArray(1)
+     Location.distanceBetween(lat1, lng1, lat2, lng2, r)
+--- a/app/src/main/java/com/lifetrack/app/Poi.kt
++++ b/app/src/main/java/com/lifetrack/app/Poi.kt
+@@ -46,6 +46,7 @@
+                 val tags = el.optJSONObject("tags") ?: continue
+                 val cat = when {
+                     tags.optString("shop") in GROCERY_SHOPS -> Cat.GROCERIES
++                    tags.has("shop") && Brands.isGrocery(tags.optString("name", "") + " " + tags.optString("brand", "")) -> Cat.GROCERIES
+                     tags.has("shop") -> Cat.SHOPPING
+                     tags.has("leisure") -> Cat.GYM
+                     else -> Cat.EATING
