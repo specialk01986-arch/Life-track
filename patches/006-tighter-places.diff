@@ -1,0 +1,159 @@
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -11,8 +11,8 @@
+         applicationId = "com.lifetrack.app"
+         minSdk = 26
+         targetSdk = 34
+-        versionCode = 10
+-        versionName = "1.9"
++        versionCode = 11
++        versionName = "2.0"
+     }
+ 
+     signingConfigs {
+--- a/app/src/main/java/com/lifetrack/app/Db.kt
++++ b/app/src/main/java/com/lifetrack/app/Db.kt
+@@ -423,7 +423,7 @@
+         var bestD = Double.MAX_VALUE
+         for (p in list) {
+             val d = distM(lat, lng, p.lat, p.lng)
+-            if (d <= p.radius + 30 && d < bestD) {
++            if (d <= p.radius && d < bestD) {
+                 best = p
+                 bestD = d
+             }
+--- a/app/src/main/java/com/lifetrack/app/MainActivity.kt
++++ b/app/src/main/java/com/lifetrack/app/MainActivity.kt
+@@ -91,6 +91,16 @@
+             }
+             fixes.edit().putBoolean("groceryFix1", true).apply()
+         }
++        if (!fixes.getBoolean("radiusFix1", false)) {
++            for (p in db.places()) {
++                val target = 20.0
++                if (p.radius > target) {
++                    p.radius = target
++                    db.updatePlace(p)
++                }
++            }
++            fixes.edit().putBoolean("radiusFix1", true).apply()
++        }
+         content = LinearLayout(this).apply {
+             orientation = LinearLayout.VERTICAL
+             setPadding(dp(16), dp(8), dp(16), dp(24))
+@@ -543,7 +553,7 @@
+     // ------------------------------------------------------------------
+ 
+     private fun labelDialog(s: Segment) {
+-        val existing = s.placeId?.let { db.place(it) }
++        val existing = s.placeId?.takeIf { it > 0 }?.let { db.place(it) }
+         val form = PlaceForm(
+             this,
+             existing?.name ?: s.autoName ?: "",
+@@ -603,7 +613,7 @@
+                     existing.cat = form.selectedCat
+                     db.updatePlace(existing)
+                 } else {
+-                    val p = Place(0, form.enteredName, form.selectedCat, s.lat, s.lng, 120.0)
++                    val p = Place(0, form.enteredName, form.selectedCat, s.lat, s.lng, 20.0)
+                     db.insertPlace(p)
+                     db.setSegmentPlace(s.id, p.id)
+                 }
+@@ -612,7 +622,7 @@
+             .setNegativeButton("Cancel", null)
+         if (existing != null) {
+             b.setNeutralButton("Not here") { _, _ ->
+-                db.setSegmentPlace(s.id, null)
++                db.setSegmentPlace(s.id, -1L) // -1 = "not a saved place", so it isn't matched again
+                 render()
+             }
+         }
+--- a/app/src/main/java/com/lifetrack/app/PlacesActivity.kt
++++ b/app/src/main/java/com/lifetrack/app/PlacesActivity.kt
+@@ -88,13 +88,13 @@
+                     if (loc == null) {
+                         Toast.makeText(this, "Couldn't get a location fix. Try again outside.", Toast.LENGTH_LONG).show()
+                     } else {
+-                        val form = PlaceForm(this, "", Cat.FRIENDS, 120.0)
++                        val form = PlaceForm(this, "", Cat.FRIENDS, 20.0)
+                         AlertDialog.Builder(this)
+                             .setTitle("Save this place")
+                             .setView(form.view)
+                             .setPositiveButton("Save") { _, _ ->
+                                 db.insertPlace(
+-                                    Place(0, form.enteredName, form.selectedCat, loc.latitude, loc.longitude, form.enteredRadius ?: 120.0)
++                                    Place(0, form.enteredName, form.selectedCat, loc.latitude, loc.longitude, form.enteredRadius ?: 20.0)
+                                 )
+                                 render()
+                             }
+--- a/app/src/main/java/com/lifetrack/app/Tracker.kt
++++ b/app/src/main/java/com/lifetrack/app/Tracker.kt
+@@ -26,9 +26,10 @@
+     private var anchorLat = 0.0
+     private var anchorLng = 0.0
+     private var anchorTime = 0L
++    private var fixCount = 1
+ 
+     companion object {
+-        const val LEAVE_RADIUS = 150.0          // metres from a visit's centre before we say you left
++        const val LEAVE_RADIUS = 100.0          // metres from a visit's centre before we say you left
+         const val STOP_RADIUS = 100.0           // stay within this while moving...
+         const val STOP_TIME = 5 * 60_000L       // ...for this long and it becomes a visit
+         const val MIN_VISIT_UNKNOWN = 6 * 60_000L
+@@ -77,6 +78,21 @@
+         val d = distM(c.lat, c.lng, lat, lng)
+         if (d <= max(LEAVE_RADIUS, acc * 1.5)) {
+             c.end = t
++            // Settle the visit's position on the average of good fixes during the first 15 minutes,
++            // and re-check which saved place it belongs to.
++            if (acc <= 40 && t - c.start < 15 * 60_000L) {
++                fixCount++
++                c.lat += (lat - c.lat) / fixCount
++                c.lng += (lng - c.lng) / fixCount
++                val now = db.getSegment(c.id)?.placeId
++                if (now == null || now > 0) {
++                    val match = db.matchPlace(c.lat, c.lng)?.id
++                    if (match != now) {
++                        db.setSegmentPlace(c.id, match)
++                        c.placeId = match
++                    }
++                }
++            }
+             db.updateSegment(c)
+             checkStay(c)
+             return
+@@ -171,6 +187,7 @@
+     private fun startStay(start: Long, end: Long, lat: Double, lng: Double) {
+         val place = db.matchPlace(lat, lng)
+         val s = Segment(kind = Segment.STAY, start = start, end = end, lat = lat, lng = lng, placeId = place?.id)
++        fixCount = 1
+         db.insertSegment(s)
+         cur = s
+         checkStay(s)
+@@ -207,7 +224,7 @@
+         val coversNight = threeAm.toInstant().toEpochMilli() <= s.end
+ 
+         if (coversNight && dur >= 3 * 3_600_000L && places.none { it.cat == Cat.HOME }) {
+-            val home = Place(0, "Home", Cat.HOME, s.lat, s.lng, 120.0)
++            val home = Place(0, "Home", Cat.HOME, s.lat, s.lng, 20.0)
+             db.insertPlace(home)
+             db.setSegmentPlace(s.id, home.id)
+             return
+@@ -217,7 +234,7 @@
+         if (!coversNight && weekday && startZ.hour in 6..13 && dur >= 4 * 3_600_000L &&
+             places.none { it.cat == Cat.WORK }
+         ) {
+-            val work = Place(0, "Work", Cat.WORK, s.lat, s.lng, 150.0)
++            val work = Place(0, "Work", Cat.WORK, s.lat, s.lng, 20.0)
+             db.insertPlace(work)
+             db.setSegmentPlace(s.id, work.id)
+         }
+--- a/app/src/main/java/com/lifetrack/app/Ui.kt
++++ b/app/src/main/java/com/lifetrack/app/Ui.kt
+@@ -114,5 +114,5 @@
+     val selectedCat: Cat get() = Cat.placeCats[catPicker.selectedItemPosition]
+     val enteredName: String get() = nameBox.text.toString().trim().ifEmpty { selectedCat.label }
+     val enteredRadius: Double?
+-        get() = radiusBox?.text?.toString()?.toDoubleOrNull()?.coerceIn(30.0, 2000.0)
++        get() = radiusBox?.text?.toString()?.toDoubleOrNull()?.coerceIn(10.0, 2000.0)
+ }
